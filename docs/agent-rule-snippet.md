@@ -18,6 +18,9 @@ Paste something like this and adapt it to your workflow:
   `tfc note` (measured test results, a decision, a blocker, a handover line) so
   the next refresh preserves it. For example:
   `tfc note --item pr<N> --status "<short>" --text "<evidence>"`.
+- After each meaningful work session, append to the work log:
+  `tfc log --date <YYYY-MM-DD> --status "<tag>" [--pr <N>] [--issue <N>] --summary "<what was done>"`.
+  Read it back with `tfc log`.
 - Never claim a PR is merge-ready or approved from green CI or zero unresolved
   threads alone -- that is my judgement.
 ```

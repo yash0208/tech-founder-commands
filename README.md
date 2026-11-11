@@ -167,11 +167,17 @@ ${XDG_STATE_HOME:-~/.local/state}/tech-founder-commands/<host>/<owner>/<repo>/
     notes.json       your manual work notes (human-owned; never auto-overwritten)
     snapshot.json    machine snapshot; used to compute "new since last time"
     worklog.jsonl    bounded append-only activity log
+    WORK_LOG.md      dated work summaries with status, PR and issue
 ```
 
 For a local-only repository (no GitHub remote), the key is a hash of the repo's
 common git directory instead of `host/owner/repo`. Run `tfc paths` to see the
 exact directory for the repo you are in.
+
+Append a work session with `tfc log --status "In review" --pr 42 --issue 19 --summary "Verified both toggle states."`.
+Run `tfc log` to read the log. Use `--date YYYY-MM-DD` for an earlier date or to
+match the user's timezone. For folders without Git, run from the project root
+or pass `--cwd` after `log`.
 
 ## Architecture
 

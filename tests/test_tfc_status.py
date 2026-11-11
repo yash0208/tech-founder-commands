@@ -986,5 +986,72 @@ def _pr_detail(number, concl="SUCCESS"):
     }
 
 
+# ---------------------------------------------------------------------------
+# Work log: Store paths, read/append, cmd_log, isolation, missing PR, local
+# ---------------------------------------------------------------------------
+class TestWorkLog(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        state = patch.dict(os.environ, {"XDG_STATE_HOME": self.root})
+        state.start()
+        self.addCleanup(state.stop)
+        git = patch.object(t, "git_out", return_value=None)
+        git.start()
+        self.addCleanup(git.stop)
+
+    def project(self, name):
+        path = os.path.join(self.root, name)
+        os.mkdir(path)
+        return path
+
+    def log(self, project, *args):
+        return t.main(["log", "--cwd", project, *args])
+
+    def path(self, project):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(t.main(["paths", "--cwd", project]), 0)
+        return json.loads(output.getvalue())["worklog_md"]
+
+    def test_same_day_entries_preserve_existing_notes(self):
+        project = self.project("first-project")
+        self.assertEqual(self.log(project, "--date", "2026-11-11", "--status", "In review",
+                                  "--summary", "Added widget", "--pr", "42", "--issue", "99"), 0)
+        path = self.path(project)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("\nHand-written note.\n")
+        self.assertEqual(self.log(project, "--date", "2026-11-11", "--status", "Verified",
+                                  "--summary", "Checked behavior"), 0)
+        content = _read(path)
+        self.assertTrue(content.startswith("# Project work log"))
+        self.assertIn("## 2026-11-11 — In review", content)
+        self.assertIn("**PR:** #42", content)
+        self.assertIn("**Issue:** #99", content)
+        self.assertIn("**PR:** (no PR)", content)
+        self.assertLess(content.index("Hand-written note"), content.index("Checked behavior"))
+
+    def test_distinct_project_folders_keep_separate_logs(self):
+        first = self.project("first-project")
+        second = self.project("second-project")
+        self.assertEqual(self.log(first, "--status", "Done", "--summary", "First project work"), 0)
+        self.assertEqual(self.log(second, "--status", "Done", "--summary", "Second project work"), 0)
+        self.assertNotEqual(self.path(first), self.path(second))
+        self.assertNotIn("Second project work", _read(self.path(first)))
+        self.assertNotIn("First project work", _read(self.path(second)))
+
+    def test_invalid_entry_does_not_write_the_log(self):
+        project = self.project("project")
+        self.assertEqual(self.log(project, "--date", "2026-02-30", "--status", "Done",
+                                  "--summary", "Invalid date"), 2)
+        self.assertFalse(os.path.exists(self.path(project)))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

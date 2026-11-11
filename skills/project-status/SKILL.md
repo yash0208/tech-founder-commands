@@ -82,6 +82,28 @@ There is no background monitoring: status is produced on request. If the
 optional agent rule is installed (see the repo's `docs/agent-rule-snippet.md`),
 record notes after each meaningful work session so the record stays current.
 
+## Recording the work log
+
+After a meaningful work session, append a dated summary and its actual status.
+Use the user's local calendar date and include the PR or issue number when known.
+
+```
+tfc log --date YYYY-MM-DD --status "In review" --pr 42 --issue 19 \
+        --summary "Added the control and verified both states."
+```
+
+`--pr` and `--issue` are optional. `--date` defaults to the machine's local date.
+Each session appends its own entry, including multiple sessions on the same day.
+Run `tfc log` to read the project history.
+
+```
+tfc log
+```
+
+The project's `WORK_LOG.md` stays in its private state directory. In a folder
+without Git, run the command from the project root or pass `--cwd` after `log`.
+Run `tfc paths` for the exact `worklog_md` path.
+
 ## Pausing an item
 
 To stop recommending a paused issue/PR, add its key (`issue<N>` / `pr<N>`) via

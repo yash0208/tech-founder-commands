@@ -730,6 +730,7 @@ class Store:
         self.notes_json = os.path.join(base_dir, "notes.json")
         self.snapshot_json = os.path.join(base_dir, "snapshot.json")
         self.worklog = os.path.join(base_dir, "worklog.jsonl")
+        self.worklog_md = os.path.join(base_dir, "WORK_LOG.md")
         self.lock = os.path.join(base_dir, ".lock")
         self.meta_json = os.path.join(base_dir, "project.json")
 
@@ -846,6 +847,34 @@ class Store:
             self.atomic_write(self.worklog, "".join(lines))
         except Exception:  # noqa: BLE001 - worklog is best-effort
             pass
+
+    def read_worklog_md(self) -> str:
+        """Return the project's work log, or an empty string before the first entry."""
+        try:
+            with open(self.worklog_md, "r", encoding="utf-8") as f:
+                return f.read()
+        except FileNotFoundError:
+            return ""
+
+    def append_worklog_md(
+        self,
+        date_str: str,
+        status: str,
+        summary: str,
+        pr: "int | None",
+        issue: "int | None",
+    ) -> None:
+        pr_text = f"#{pr}" if pr is not None else "(no PR)"
+        issue_text = f"#{issue}" if issue is not None else "(no issue)"
+        entry = (
+            f"\n## {date_str} — {status}\n\n"
+            f"- **PR:** {pr_text}\n"
+            f"- **Issue:** {issue_text}\n\n"
+            f"{summary}\n"
+        )
+        with self.file_lock():
+            existing = self.read_worklog_md() or "# Project work log\n"
+            self.atomic_write(self.worklog_md, existing.rstrip("\n") + "\n" + entry)
 
 
 def default_notes() -> dict:
@@ -1472,6 +1501,7 @@ def cmd_paths(args) -> int:
         "notes_json": store.notes_json,
         "snapshot_json": store.snapshot_json,
         "worklog": store.worklog,
+        "worklog_md": store.worklog_md,
     }, indent=2))
     return 0
 
@@ -1484,6 +1514,37 @@ def _add_global_opts(parser) -> None:
     parser.add_argument("--repo", help="Override detected repo as owner/name")
     parser.add_argument("--user",
                         help="Override the GitHub login (default: gh's signed-in account)")
+
+
+def cmd_log(args) -> int:
+    """Append a dated entry to the project work log, or print the full log."""
+    ctx = resolve_context(args)
+    store = Store(ctx["state_dir"])
+    if args.summary is not None:
+        summary = args.summary.strip()
+        status = " ".join((args.status or "").split())
+        if not summary or not status:
+            print("Work log entries require a nonempty --summary and --status.", file=sys.stderr)
+            return 2
+        date_str = args.date or _dt.date.today().isoformat()
+        try:
+            if _dt.date.fromisoformat(date_str).isoformat() != date_str:
+                raise ValueError(date_str)
+        except ValueError:
+            print("Work log dates must use YYYY-MM-DD.", file=sys.stderr)
+            return 2
+        if any(number is not None and number < 1 for number in (args.pr, args.issue)):
+            print("PR and issue numbers must be positive.", file=sys.stderr)
+            return 2
+        store.append_worklog_md(date_str, status, summary, args.pr, args.issue)
+        print(f"logged -> {store.worklog_md}")
+        return 0
+    content = store.read_worklog_md()
+    if not content:
+        print("No work log yet for this project. Use --summary to add an entry.")
+        return 0
+    sys.stdout.write(content)
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1529,6 +1590,17 @@ def build_parser() -> argparse.ArgumentParser:
     pp = sub.add_parser("paths", parents=[globals_parent],
                         help="Print resolved project context and file paths")
     pp.set_defaults(func=cmd_paths)
+
+    sl = sub.add_parser("log", parents=[globals_parent],
+                        help="Append to or read the project work log")
+    sl.add_argument("--summary",
+                    help="Short description of work done (triggers append)")
+    sl.add_argument("--date",
+                    help="Date for the entry (YYYY-MM-DD, default: today local)")
+    sl.add_argument("--status", help="Work status (required when adding an entry)")
+    sl.add_argument("--pr", type=int, help="PR number (optional)")
+    sl.add_argument("--issue", type=int, help="Issue number (optional)")
+    sl.set_defaults(func=cmd_log)
     return p
 
 

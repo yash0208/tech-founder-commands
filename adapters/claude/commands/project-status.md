@@ -43,4 +43,18 @@ tfc note --exclude-rec issue45      # paused: drop from next-actions
 
 `tfc refresh` regenerates only the live sections and preserves these notes.
 
+## Work log entries
+
+```
+tfc log --date YYYY-MM-DD --status "In review" --pr 42 --issue 19 \
+        --summary "Added the control and verified both states."
+```
+
+Append after meaningful work using the user's local date. PR and issue numbers
+are optional. Run `tfc log` to read the project's `WORK_LOG.md`.
+
+```
+tfc log
+```
+
 $ARGUMENTS
