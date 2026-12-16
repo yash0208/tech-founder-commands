@@ -159,14 +159,22 @@ class TestRecommendations(unittest.TestCase):
         base.update(kw)
         return base
 
+    @staticmethod
+    def _text(recs):
+        """Flatten structured recs into searchable strings (topic/brief/status/ref)."""
+        return [
+            " ".join(str(r.get(k, "")) for k in ("topic", "brief", "status", "ref"))
+            for r in recs
+        ]
+
     def test_failing_ci_recommended(self):
         data = {"open_prs": [self._pr(checks={"failure": 2, "pending": 0})], "open_issues": []}
-        recs = t.build_recommendations(data, t.default_notes())
+        recs = self._text(t.build_recommendations(data, t.default_notes()))
         self.assertTrue(any("failing check" in r for r in recs))
 
     def test_pending_ci_recommended_not_as_failure(self):
         data = {"open_prs": [self._pr(checks={"failure": 0, "pending": 1})], "open_issues": []}
-        recs = t.build_recommendations(data, t.default_notes())
+        recs = self._text(t.build_recommendations(data, t.default_notes()))
         self.assertTrue(any("pending/missing" in r for r in recs))
         self.assertFalse(any("failing" in r for r in recs))
 
@@ -179,28 +187,30 @@ class TestRecommendations(unittest.TestCase):
     def test_changes_requested_flagged_without_unresolved_threads(self):
         data = {"open_prs": [self._pr(reviewDecision="CHANGES_REQUESTED",
                                       threads={"unresolved": 0})], "open_issues": []}
-        recs = t.build_recommendations(data, t.default_notes())
-        self.assertTrue(any("requested changes" in r for r in recs))
+        recs = self._text(t.build_recommendations(data, t.default_notes()))
+        self.assertTrue(any("requested changes" in r.lower() or "changes requested" in r.lower()
+                            for r in recs))
 
     def test_merge_conflict_flagged(self):
         data = {"open_prs": [self._pr(mergeStateStatus="DIRTY")], "open_issues": []}
-        recs = t.build_recommendations(data, t.default_notes())
-        self.assertTrue(any("merge conflicts" in r for r in recs))
+        recs = self._text(t.build_recommendations(data, t.default_notes()))
+        self.assertTrue(any("conflict" in r.lower() for r in recs))
 
     def test_draft_flagged(self):
         data = {"open_prs": [self._pr(isDraft=True)], "open_issues": []}
-        recs = t.build_recommendations(data, t.default_notes())
-        self.assertTrue(any("draft" in r for r in recs))
+        recs = self._text(t.build_recommendations(data, t.default_notes()))
+        self.assertTrue(any("draft" in r.lower() for r in recs))
 
     def test_blocking_label_flagged(self):
         data = {"open_prs": [self._pr(labels=["do-not-merge"])], "open_issues": []}
-        recs = t.build_recommendations(data, t.default_notes())
-        self.assertTrue(any("blocking label" in r for r in recs))
+        recs = self._text(t.build_recommendations(data, t.default_notes()))
+        self.assertTrue(any("blocking label" in r.lower() or "blocked by label" in r.lower()
+                            for r in recs))
 
     def test_issue_without_pr_is_candidate(self):
         data = {"open_prs": [], "open_issues": [{"number": 7, "title": "do thing"}]}
-        recs = t.build_recommendations(data, t.default_notes())
-        self.assertTrue(any("#7" in r and "candidate" in r for r in recs))
+        recs = self._text(t.build_recommendations(data, t.default_notes()))
+        self.assertTrue(any("#7" in r and "candidate" in r.lower() for r in recs))
 
     def test_paused_issue_excluded(self):
         notes = t.default_notes()
@@ -212,16 +222,16 @@ class TestRecommendations(unittest.TestCase):
         notes = t.default_notes()
         notes["mapping"] = {"7": [1]}
         data = {"open_prs": [self._pr(number=1)], "open_issues": [{"number": 7, "title": "do thing"}]}
-        recs = t.build_recommendations(data, notes)
-        self.assertFalse(any("candidate" in r for r in recs))
+        recs = self._text(t.build_recommendations(data, notes))
+        self.assertFalse(any("candidate" in r.lower() for r in recs))
 
     def test_no_title_substring_inference(self):
         # An open PR whose title merely contains the issue number must NOT be
         # treated as the issue's PR -- only explicit mapping counts.
         data = {"open_prs": [self._pr(number=99, title="fix thing (relates to 7)")],
                 "open_issues": [{"number": 7, "title": "do thing"}]}
-        recs = t.build_recommendations(data, t.default_notes())
-        self.assertTrue(any("#7" in r and "candidate" in r for r in recs))
+        recs = self._text(t.build_recommendations(data, t.default_notes()))
+        self.assertTrue(any("#7" in r and "candidate" in r.lower() for r in recs))
 
     def test_mapping_to_closed_pr_does_not_hide_issue(self):
         # Issue mapped only to a PR that is no longer open: issue work still
@@ -229,8 +239,23 @@ class TestRecommendations(unittest.TestCase):
         notes = t.default_notes()
         notes["mapping"] = {"7": [1]}
         data = {"open_prs": [], "open_issues": [{"number": 7, "title": "do thing"}]}
-        recs = t.build_recommendations(data, notes)
-        self.assertTrue(any("#7" in r and "no longer" in r for r in recs))
+        recs = self._text(t.build_recommendations(data, notes))
+        self.assertTrue(any("#7" in r and "no longer" in r.lower() for r in recs))
+
+    def test_recs_are_structured_topic_brief_status(self):
+        # Each rec is a dict with the topic-led fields the table renders from.
+        data = {"open_prs": [self._pr(number=5, title="Refine status table",
+                                      checks={"failure": 1, "pending": 0})],
+                "open_issues": []}
+        recs = t.build_recommendations(data, t.default_notes())
+        self.assertTrue(recs and isinstance(recs[0], dict))
+        r = recs[0]
+        for k in ("topic", "brief", "status", "ref", "url", "kind", "severity"):
+            self.assertIn(k, r)
+        self.assertEqual(r["topic"], "Refine status table")
+        self.assertEqual(r["ref"], "#5")
+        # Topic leads; the number is not the lead.
+        self.assertFalse(r["topic"].startswith("#"))
 
 
 # ---------------------------------------------------------------------------

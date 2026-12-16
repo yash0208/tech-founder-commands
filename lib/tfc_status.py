@@ -646,10 +646,33 @@ def _blocking_labels(labels) -> list[str]:
     return out
 
 
-def build_recommendations(data: dict, notes: dict) -> list[str]:
-    recs: list[str] = []
+def _md_cell(text) -> str:
+    """Escape a value for use inside a Markdown table cell."""
+    return str(text or "").replace("|", "\\|").replace("\n", " ").strip() or "--"
+
+
+def build_recommendations(data: dict, notes: dict) -> list[dict]:
+    """Advisory next-actions as structured rows, not pre-baked sentences.
+
+    Each row is topic-led (what the work is about) with a short brief of what to
+    do and a compact status, so the dashboard can render a Topic | Brief | Status
+    table instead of a number-led list. `ref`/`url` carry the #number as a link
+    inside the topic, never as the lead.
+    """
+    recs: list[dict] = []
     excluded = set(notes.get("exclude_recommendations", []))
     open_pr_numbers = {p.get("number") for p in data.get("open_prs", []) if "error" not in p}
+
+    def add(topic, brief, status, *, ref, url, kind, severity):
+        recs.append({
+            "topic": topic or "(untitled)",
+            "brief": brief,
+            "status": status,
+            "ref": ref,
+            "url": url,
+            "kind": kind,
+            "severity": severity,
+        })
 
     for pr in data.get("open_prs", []):
         if "error" in pr:
@@ -658,33 +681,54 @@ def build_recommendations(data: dict, notes: dict) -> list[str]:
         if key in excluded:
             continue
         n = pr["number"]
+        title = pr.get("title") or ""
+        url = pr.get("url") or ""
+        ref = f"#{n}"
         ch = pr["checks"]
         if ch["failure"]:
-            recs.append(f"PR #{n} has {ch['failure']} failing check(s) -- fix CI.")
+            add(title, "Fix CI before this can move.",
+                f"{ch['failure']} failing check(s)",
+                ref=ref, url=url, kind="pr", severity="ci")
         elif ch["pending"]:
-            recs.append(f"PR #{n} has {ch['pending']} pending/missing check(s) -- wait or re-run.")
-        # Review decision: flag CHANGES_REQUESTED independently of thread state.
+            add(title, "Wait for checks or re-run them.",
+                f"{ch['pending']} pending/missing check(s)",
+                ref=ref, url=url, kind="pr", severity="ci")
         decision = (pr.get("reviewDecision") or "")
         if decision == "CHANGES_REQUESTED":
-            recs.append(f"PR #{n} has requested changes from a reviewer -- address them.")
+            add(title, "A reviewer requested changes -- address them.",
+                "Changes requested",
+                ref=ref, url=url, kind="pr", severity="review")
         if pr["threads"].get("unresolved"):
-            recs.append(f"PR #{n} has {pr['threads']['unresolved']} unresolved review thread(s) to address.")
+            add(title, "Resolve the open review threads.",
+                f"{pr['threads']['unresolved']} unresolved thread(s)",
+                ref=ref, url=url, kind="pr", severity="review")
         if decision == "REVIEW_REQUIRED" and not pr["threads"].get("unresolved"):
             who = ", ".join(pr.get("reviewRequests") or []) or "reviewers"
-            recs.append(f"PR #{n} awaits review from {who} -- nudge if stale.")
-        # Merge conflicts / dirty merge state.
+            add(title, f"Awaiting review from {who} -- nudge if stale.",
+                "Review required",
+                ref=ref, url=url, kind="pr", severity="review")
         mss = (pr.get("mergeStateStatus") or "").upper()
         if (pr.get("mergeable") or "").upper() == "CONFLICTING" or mss in ("DIRTY", "CONFLICTING"):
-            recs.append(f"PR #{n} has merge conflicts -- rebase or resolve.")
+            add(title, "Rebase or resolve the conflicts.",
+                "Merge conflicts",
+                ref=ref, url=url, kind="pr", severity="blocked")
         if pr.get("isDraft"):
-            recs.append(f"PR #{n} is a draft -- mark ready for review when done.")
+            add(title, "Mark ready for review when done.",
+                "Draft",
+                ref=ref, url=url, kind="pr", severity="todo")
         bl = _blocking_labels(pr.get("labels"))
         if bl:
-            recs.append(f"PR #{n} carries blocking label(s) [{', '.join(bl)}] -- not mergeable yet.")
+            add(title, f"Carries blocking label(s) [{', '.join(bl)}] -- not mergeable yet.",
+                "Blocked by label",
+                ref=ref, url=url, kind="pr", severity="blocked")
         if pr.get("new_comments") or pr.get("new_reviews"):
-            recs.append(f"PR #{n} has new review activity since last snapshot -- read it.")
+            add(title, "New review activity since the last snapshot -- read it.",
+                "New activity",
+                ref=ref, url=url, kind="pr", severity="review")
         if pr.get("activity_incomplete"):
-            recs.append(f"PR #{n}: review thread/activity data is incomplete this refresh -- re-run to confirm.")
+            add(title, "Review-thread/activity data was incomplete -- re-run to confirm.",
+                "Data incomplete",
+                ref=ref, url=url, kind="pr", severity="todo")
 
     # Issues: an explicit mapping to an *open* PR means work is in flight. A
     # mapping to a merged/closed PR does NOT hide the issue -- the issue is still
@@ -695,21 +739,23 @@ def build_recommendations(data: dict, notes: dict) -> list[str]:
         key = f"issue{it['number']}"
         if key in excluded:
             continue
+        title = it.get("title") or ""
+        url = it.get("url") or ""
+        ref = f"#{it['number']}"
         mapped = mapping.get(str(it["number"]), [])
         mapped_open = [m for m in mapped if _as_int(m) in open_pr_numbers]
         if mapped_open:
             continue  # active PR in flight for this issue
         if mapped:
-            recs.append(
-                f"Issue #{it['number']} '{(it['title'] or '')[:60]}' is mapped to "
-                f"PR(s) {', '.join('#' + str(m) for m in mapped)} that are no longer "
-                "open -- confirm the remaining work is done or needs a new PR."
-            )
+            add(title,
+                f"Mapped to PR(s) {', '.join('#' + str(m) for m in mapped)} that are no "
+                "longer open -- confirm the remaining work is done or needs a new PR.",
+                "Mapped PR closed",
+                ref=ref, url=url, kind="issue", severity="todo")
         else:
-            recs.append(
-                f"Issue #{it['number']} '{(it['title'] or '')[:60]}' has no mapped "
-                "open PR -- candidate to pick up."
-            )
+            add(title, "No mapped open PR -- candidate to pick up.",
+                "Candidate",
+                ref=ref, url=url, kind="issue", severity="todo")
     return recs[:30]
 
 
@@ -963,6 +1009,113 @@ def _pr_block(pr: dict) -> list[str]:
     return L
 
 
+# Severity ordering so the most pressing work floats to the top of the table.
+_SEV_ORDER = {"blocked": 0, "ci": 1, "review": 2, "todo": 3}
+
+
+def _topic_cell(topic: str, ref: str, url: str) -> str:
+    """Topic-led cell: the title leads, with the #number as a trailing link."""
+    t = _md_cell(topic)
+    if ref and url:
+        return f"{t} ([{ref}]({url}))"
+    if ref:
+        return f"{t} ({ref})"
+    return t
+
+
+def _rec_table(recs: list[dict]) -> list[str]:
+    """Render advisory next-actions as a Topic | What's in it | Status table."""
+    ordered = sorted(
+        recs, key=lambda r: (_SEV_ORDER.get(r.get("severity"), 9), str(r.get("ref")))
+    )
+    L = ["| Topic | What's in it | Status |", "| --- | --- | --- |"]
+    for r in ordered:
+        L.append(
+            f"| {_topic_cell(r.get('topic'), r.get('ref'), r.get('url'))} "
+            f"| {_md_cell(r.get('brief'))} "
+            f"| {_md_cell(r.get('status'))} |"
+        )
+    return L
+
+
+def _pr_status_cell(pr: dict) -> str:
+    """One compact status string for a PR row: CI, review, mergeability, threads."""
+    ch = pr.get("checks", {})
+    parts = []
+    if pr.get("isDraft"):
+        parts.append("draft")
+    if ch.get("total"):
+        ci = f"CI {ch['success']}/{ch['total']}"
+        if ch.get("failure"):
+            ci += f", {ch['failure']} FAIL"
+        if ch.get("pending"):
+            ci += f", {ch['pending']} pending"
+        parts.append(ci)
+    else:
+        parts.append("no CI")
+    rd = pr.get("reviewDecision") or "no review"
+    parts.append(rd.lower().replace("_", " "))
+    th = pr.get("threads", {})
+    if th.get("unresolved"):
+        parts.append(f"{th['unresolved']} thread(s)")
+    mss = (pr.get("mergeStateStatus") or "").upper()
+    if (pr.get("mergeable") or "").upper() == "CONFLICTING" or mss in ("DIRTY", "CONFLICTING"):
+        parts.append("conflicts")
+    return " · ".join(parts)
+
+
+def _short(text, limit=140) -> str:
+    """Trim a long value to a single short phrase for a table cell."""
+    s = " ".join(str(text or "").split())
+    return s if len(s) <= limit else s[: limit - 1].rstrip() + "…"
+
+
+def _pr_table(prs: list[dict], notes: dict) -> list[str]:
+    """Open-PR standup as a Topic | What's in it | Status table."""
+    L = ["| Topic | What's in it | Status |", "| --- | --- | --- |"]
+    for pr in prs:
+        if "error" in pr:
+            L.append(
+                f"| (PR #{pr.get('number')}) | could not refresh | {_md_cell(pr['error'])} |"
+            )
+            continue
+        brief_bits = [f"branch `{pr['headRefName']}` -> `{pr.get('baseRefName')}`"]
+        if pr.get("new_comments") or pr.get("new_reviews"):
+            brief_bits.append("new activity since last snapshot")
+        ev = notes.get("items", {}).get(f"pr{pr.get('number')}")
+        if ev and ev.get("note"):
+            brief_bits.append("note: " + _short(ev["note"], 120))
+        L.append(
+            f"| {_topic_cell(pr.get('title'), '#' + str(pr['number']), pr.get('url'))} "
+            f"| {_md_cell(' · '.join(brief_bits))} "
+            f"| {_md_cell(_pr_status_cell(pr))} |"
+        )
+    return L
+
+
+def _issue_table(issues: list[dict], notes: dict) -> list[str]:
+    """Assigned-issue standup as a Topic | What's in it | Status table."""
+    L = ["| Topic | What's in it | Status |", "| --- | --- | --- |"]
+    for it in issues:
+        labels = ", ".join(
+            l.get("name") for l in (it.get("labels") or [])
+            if isinstance(l, dict) and l.get("name")
+        )
+        brief_bits = []
+        if labels:
+            brief_bits.append(f"labels: {labels}")
+        ev = notes.get("items", {}).get(f"issue{it['number']}")
+        if ev and ev.get("note"):
+            brief_bits.append("note: " + _short(ev["note"], 120))
+        brief = " · ".join(brief_bits) or "assigned to me"
+        status = "open" + (f" · updated {it['updatedAt']}" if it.get("updatedAt") else "")
+        L.append(
+            f"| {_topic_cell(it.get('title'), '#' + str(it['number']), it.get('url'))} "
+            f"| {_md_cell(brief)} | {_md_cell(status)} |"
+        )
+    return L
+
+
 def render_status(ctx: dict, data: dict, notes: dict) -> str:
     L: list[str] = []
     L.append(f"# Project work status -- {ctx['owner']}/{ctx['repo']}")
@@ -1002,48 +1155,46 @@ def render_status(ctx: dict, data: dict, notes: dict) -> str:
             L.append(f"- {tnote}")
         L.append("")
 
-    # Advisory plan-the-day
+    # Advisory plan-the-day, rendered as a topic-led table so it reads as
+    # "what the work is" -> "what's in it" -> "status", not a number-led list.
     L.append("## Next actions (advisory -- nothing is assigned, closed or posted)")
     L.append("")
-    for rec in data.get("recommendations", []):
-        L.append(f"- {rec}")
-    if not data.get("recommendations"):
-        L.append("- _No recommendations generated this refresh._")
+    recs = data.get("recommendations", [])
+    if not recs:
+        L.append("_No recommendations generated this refresh._")
+    else:
+        L += _rec_table(recs)
     L.append("")
 
-    # Open PRs
+    # Open PRs -- topic-led table first, detailed evidence collapsed below so the
+    # forensic data (thread links, head SHA, new activity) is still available.
     L.append("## Open PRs (authored)")
     L.append("")
     prs = data.get("open_prs", [])
     if not prs:
         L.append("_None._")
-    for pr in prs:
-        L += _pr_block(pr)
-        ev = notes.get("items", {}).get(f"pr{pr.get('number')}")
-        if ev and ev.get("note"):
-            L.append(f"  - your note: {ev.get('note')}")
+    else:
+        L += _pr_table(prs, notes)
+        L.append("")
+        L.append("<details><summary>PR details (CI, review threads, activity)</summary>")
+        L.append("")
+        for pr in prs:
+            L += _pr_block(pr)
+            ev = notes.get("items", {}).get(f"pr{pr.get('number')}")
+            if ev and ev.get("note"):
+                L.append(f"  - your note: {ev.get('note')}")
+        L.append("")
+        L.append("</details>")
     L.append("")
 
-    # Assigned open issues
+    # Assigned open issues -- topic-led table.
     L.append("## Assigned open issues")
     L.append("")
     issues = data.get("open_issues", [])
     if not issues:
         L.append("_None._")
-    for it in issues:
-        labels = ""
-        if it.get("labels"):
-            labels = ", ".join(
-                l.get("name") for l in it["labels"] if isinstance(l, dict) and l.get("name")
-            )
-        extra = f" _[{labels}]_" if labels else ""
-        L.append(
-            f"- **[#{it['number']}]({it['url']})** {it['title']}{extra} "
-            f"| updated {it['updatedAt']}"
-        )
-        ev = notes.get("items", {}).get(f"issue{it['number']}")
-        if ev and ev.get("note"):
-            L.append(f"  - your note: {ev.get('note')}")
+    else:
+        L += _issue_table(issues, notes)
     L.append("")
 
     # Manually tracked
